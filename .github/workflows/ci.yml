@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render 12 passes (Mesa)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      SDL_AUDIODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install Mesa and Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglx-mesa0
+          python -m pip install -r requirements.txt
+      - name: Render each pass and check the stencil buffer
+        run: |
+          xvfb-run -a python Nailong.py --clean --frames shots --size 640x360
+          python tests/check_frames.py
+      - name: Check the render loop and Esc handling
+        run: xvfb-run -a python Nailong.py --test --size 640x360
+
+  windows:
+    name: Test and package Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - name: Validate Python and model assets
+        run: |
+          python -m compileall -q Nailong.py tests
+          python -m unittest discover -s tests -v
+      - name: Build executable and screensaver
+        run: |
+          python -m PyInstaller --windowed --onefile --add-data "assets:assets" --icon nailong.ico --exclude-module numpy --hidden-import glcontext.wgl Nailong.py
+          Copy-Item -LiteralPath dist/Nailong.exe -Destination dist/Nailong.scr
+          $app = Start-Process -FilePath (Resolve-Path dist/Nailong.exe).Path -ArgumentList '/c' -PassThru -Wait -WindowStyle Hidden
+          if ($app.ExitCode -ne 0) { throw "Executable smoke test failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nailong-Windows-x64
+          path: |
+            dist/Nailong.exe
+            dist/Nailong.scr
+          if-no-files-found: error
+          retention-days: 14
